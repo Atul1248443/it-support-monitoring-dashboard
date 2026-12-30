@@ -212,11 +212,13 @@ Push this folder to a GitHub (or GitLab) repository. `.env` files are git-ignore
 
 ### 3. Render – Blueprint (recommended)
 
-1. In Render choose **New → Blueprint**, connect the repo; Render reads [`render.yaml`](render.yaml) and proposes two services: `it-monitor-api` (Web Service, Docker, **Free**) and `it-monitor-ui` (Static Site).
+1. In Render choose **New → Blueprint**, connect the repo; Render reads [`render.yaml`](render.yaml) and proposes two services: `it-support-monitoring-api` (Web Service, Docker, **Free**) and `it-monitor-ui` (Static Site).
 2. When prompted, enter the three secret values for the API: `MONGO_URI`, `BASIC_AUTH_USER`, `BASIC_AUTH_PASSWORD` (12+ characters).
-3. Apply. After the first deploy, open `it-monitor-api` and note its URL (`https://<name>.onrender.com`).
-4. **Check the rewrite target.** `render.yaml` assumes the API URL is `https://it-monitor-api.onrender.com`. Service names are global, so Render may have added a suffix. If the URL differs, edit `destination` in `render.yaml` (or in the Static Site's **Redirects/Rewrites** page: source `/api/*`, destination `https://<your-api-url>/api/:splat`, action *Rewrite*), then redeploy the UI.
+3. Apply. After the first deploy, open `it-support-monitoring-api` and note its URL (`https://<name>.onrender.com`).
+4. **Check the rewrite target.** `render.yaml` assumes the API URL is `https://it-support-monitoring-api.onrender.com`. Service names are global, so Render may have added a suffix. If the URL differs, edit `destination` in `render.yaml` (or in the Static Site's **Redirects/Rewrites** page: source `/api/*`, destination `https://<your-api-url>/api/:splat`, action *Rewrite*), then redeploy the UI.
 5. Open the static site URL; your browser asks for the username and password.
+
+> **Why the UI calls a relative `/api` instead of the backend URL:** the browser's sign-in prompt only works for same-origin requests, so the Static Site forwards `/api/*` to the backend. Pointing the frontend straight at `https://it-support-monitoring-api.onrender.com` would fail (no prompt, and CORS preflights are rejected). If the dashboard shows "The /api route is not connected to the backend", the rewrite rule is missing or listed after the `/*` rule: in the Static Site go to **Redirects/Rewrites** and make sure `/api/*` → `https://it-support-monitoring-api.onrender.com/api/:splat` (**Rewrite**) is first.
 
 ### 3b. Render – manual setup (instead of a Blueprint)
 
