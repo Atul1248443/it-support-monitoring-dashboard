@@ -1,0 +1,48 @@
+# Render Blueprint: backend Web Service (Docker, Free plan) + frontend Static Site (Free).
+# Secrets are NOT stored here: every `sync: false` variable is asked for in the Render dashboard.
+services:
+  # ---------------------------------------------------------------- API
+  - type: web
+    name: it-monitor-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGO_URI # MongoDB Atlas connection string
+        sync: false
+      - key: BASIC_AUTH_USER
+        sync: false
+      - key: BASIC_AUTH_PASSWORD # at least 12 characters
+        sync: false
+      # PORT is injected by Render (default 10000); the app reads it.
+
+  # ---------------------------------------------------------------- UI
+  - type: web
+    name: it-monitor-ui
+    runtime: static
+    rootDir: client
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    autoDeploy: true
+    routes:
+      # Keep the UI's relative /api calls: Render proxies them to the API service.
+      # IMPORTANT: if Render gave your API a different URL than the one below
+      # (names must be globally unique), change it here AND re-check in the dashboard.
+      - type: rewrite
+        source: /api/*
+        destination: https://it-monitor-api.onrender.com/api/:splat
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY

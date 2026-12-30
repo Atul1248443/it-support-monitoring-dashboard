@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { parseSafeUrl } = require('./ssrf');
 
 // ---------- Monitored service ----------
 const checkResultSchema = new mongoose.Schema(
@@ -20,17 +21,22 @@ const serviceSchema = new mongoose.Schema(
       required: true,
       trim: true,
       validate: {
-        validator: (value) => {
+        // Syntax-level SSRF checks (scheme, credentials, localhost, private IP literals). DNS is
+        // checked separately, right before every outbound request.
+        validator(value) {
+          if (this.selfCheck) return true; // server-created self check (loopback by design)
           try {
-            const { protocol } = new URL(value);
-            return protocol === 'http:' || protocol === 'https:';
+            parseSafeUrl(value);
+            return true;
           } catch {
             return false;
           }
         },
-        message: 'url must be a valid http:// or https:// address',
+        message: 'url must be a valid, public http:// or https:// address',
       },
     },
+    // Set only by server code (never from the API): marks the built-in check of this API itself.
+    selfCheck: { type: Boolean, default: false },
     // Latest status: "up", "down" or "unknown" (not checked yet)
     status: { type: String, enum: ['up', 'down', 'unknown'], default: 'unknown' },
     lastCheckedAt: { type: Date, default: null },

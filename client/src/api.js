@@ -4,6 +4,10 @@ async function request(path, options = {}) {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   });
+  if (response.status === 401) {
+    // The browser shows its own sign-in prompt for Basic Authentication; this only runs if it was cancelled.
+    throw new Error('Authentication required - reload the page and sign in');
+  }
   if (response.status === 204) return null;
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {

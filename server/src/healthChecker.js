@@ -1,40 +1,75 @@
+const http = require('node:http');
 const config = require('./config');
 const { Service } = require('./models');
+const { safeFetch, SsrfError } = require('./ssrf');
 
-/** Perform one HTTP GET against the service URL and describe the result. */
+const result = (fields) => ({
+  ok: false,
+  statusCode: null,
+  responseTimeMs: null,
+  error: null,
+  checkedAt: new Date(),
+  ...fields,
+});
+
+/**
+ * Perform one HTTP GET against a user-supplied URL and describe the result.
+ * All outbound requests go through safeFetch (SSRF protection, redirect validation, timeout).
+ * Error text stored on the service is a fixed, safe message - never raw network error details.
+ */
 async function probe(url) {
   const started = Date.now();
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), config.healthCheckTimeoutMs);
   try {
-    const response = await fetch(url, { method: 'GET', signal: controller.signal, redirect: 'follow' });
-    return {
+    const response = await safeFetch(url, {
+      timeoutMs: config.healthCheckTimeoutMs,
+      maxRedirects: config.healthCheckMaxRedirects,
+      maxBytes: config.maxResponseBytes,
+      bodyMode: 'discard',
+    });
+    return result({
       ok: response.status >= 200 && response.status < 400,
       statusCode: response.status,
       responseTimeMs: Date.now() - started,
-      error: null,
-      checkedAt: new Date(),
-    };
+    });
   } catch (err) {
-    const message = err.name === 'AbortError' ? `Timed out after ${config.healthCheckTimeoutMs} ms` : err.cause?.code || err.message;
-    return { ok: false, statusCode: null, responseTimeMs: null, error: message, checkedAt: new Date() };
-  } finally {
-    clearTimeout(timeout);
+    return result({ error: err instanceof SsrfError ? err.message : 'The check failed' });
   }
+}
+
+/**
+ * The built-in "self check" service monitors this very API. It is the one place that is allowed
+ * to talk to loopback, so it does NOT use the stored URL: it always requests this server's own
+ * /api/health on the port we are listening on. Only server code can set `selfCheck`.
+ */
+function probeSelf() {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: '127.0.0.1', port: config.port, path: '/api/health', timeout: config.healthCheckTimeoutMs },
+      (res) => {
+        res.resume();
+        resolve(result({ ok: res.statusCode >= 200 && res.statusCode < 400, statusCode: res.statusCode, responseTimeMs: Date.now() - started }));
+      }
+    );
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(result({ error: 'The check failed' })));
+  });
 }
 
 /** Check one service document and save the result on it. */
 async function checkService(service) {
-  const result = await probe(service.url);
-  service.status = result.ok ? 'up' : 'down';
-  service.lastCheckedAt = result.checkedAt;
-  service.lastResponseTimeMs = result.responseTimeMs;
-  service.history.push(result);
+  const outcome = service.selfCheck ? await probeSelf() : await probe(service.url);
+  service.status = outcome.ok ? 'up' : 'down';
+  service.lastCheckedAt = outcome.checkedAt;
+  service.lastResponseTimeMs = outcome.responseTimeMs;
+  service.history.push(outcome);
   if (service.history.length > config.checkHistoryLimit) {
     service.history = service.history.slice(-config.checkHistoryLimit);
   }
-  await service.save();
-  return result;
+  // validateModifiedOnly: a URL stored before the SSRF rules existed must still get its result recorded
+  // (as "down") instead of failing validation on every round.
+  await service.save({ validateModifiedOnly: true });
+  return outcome;
 }
 
 async function checkAllServices() {

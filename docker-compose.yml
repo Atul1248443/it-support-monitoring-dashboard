@@ -16,6 +16,9 @@ services:
     environment:
       PORT: 5000
       MONGO_URI: mongodb://mongo:27017/it_monitor
+      # Set these in a local .env file next to this compose file (never commit it). See .env.example.
+      BASIC_AUTH_USER: ${BASIC_AUTH_USER:?Set BASIC_AUTH_USER in .env}
+      BASIC_AUTH_PASSWORD: ${BASIC_AUTH_PASSWORD:?Set BASIC_AUTH_PASSWORD in .env (min 12 characters)}
     depends_on:
       mongo:
         condition: service_healthy

@@ -4,6 +4,9 @@ const mongoose = require('mongoose');
 const metrics = require('./systemMetrics');
 const { Service, Incident } = require('./models');
 const { checkService } = require('./healthChecker');
+const config = require('./config');
+const { basicAuth } = require('./auth');
+const { assertSafeUrl, isUnsafeUrlError } = require('./ssrf');
 
 const startedAt = Date.now();
 
@@ -22,12 +25,23 @@ function findOr404(Model, label) {
   };
 }
 
-function createApp() {
-  const app = express();
-  app.use(cors());
-  app.use(express.json({ limit: '100kb' }));
+function createApp({ auth = config.auth, authDisabled = config.authDisabled, corsOrigins = config.corsOrigins } = {}) {
+  // Fail closed: never start an unauthenticated API by accident.
+  if (!auth && !authDisabled) throw new Error('Basic Authentication is not configured (BASIC_AUTH_USER / BASIC_AUTH_PASSWORD)');
 
-  // ---- API health (used by Docker and by the dashboard's own "self check") ----
+  const app = express();
+  app.disable('x-powered-by');
+  if (config.isProduction) app.set('trust proxy', 1); // Render terminates TLS in front of the app
+
+  app.use((_req, res, next) => {
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+  // Same-origin by default (Vite proxy, nginx, Render rewrite). Cross-origin only for listed origins.
+  if (corsOrigins.length) app.use(cors({ origin: corsOrigins }));
+  // ---- API health: deliberately PUBLIC (no credentials) so Render/Docker health checks work.
+  // It reveals nothing except "ok/degraded" and the database state.
   app.get('/api/health', (_req, res) => {
     const dbConnected = mongoose.connection.readyState === 1;
     res.status(dbConnected ? 200 : 503).json({
@@ -36,6 +50,10 @@ function createApp() {
       apiUptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
     });
   });
+
+  // ---- Everything below this line requires Basic Authentication ----
+  if (!authDisabled) app.use('/api', basicAuth(auth));
+  app.use(express.json({ limit: '100kb' })); // parsed only for authenticated callers
 
   // ---- System metrics ----
   app.get('/api/metrics', wrap(async (_req, res) => res.json(await metrics.getLatest())));
@@ -48,6 +66,11 @@ function createApp() {
 
   app.post('/api/services', wrap(async (req, res) => {
     const { name, url } = req.body || {};
+    try {
+      await assertSafeUrl(url); // syntax + DNS check; unreachable hosts are still allowed (shown as "down")
+    } catch (err) {
+      if (isUnsafeUrlError(err)) return res.status(400).json({ error: 'Validation failed', details: [err.message] });
+    }
     const service = await Service.create({ name, url });
     await checkService(service); // give immediate feedback instead of "unknown"
     res.status(201).json(service);
@@ -107,6 +130,7 @@ function createApp() {
       const details = Object.values(err.errors).map((e) => e.message);
       return res.status(400).json({ error: 'Validation failed', details });
     }
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'Request body is too large' });
     if (err.type === 'entity.parse.failed') {
       return res.status(400).json({ error: 'Request body is not valid JSON' });
     }
